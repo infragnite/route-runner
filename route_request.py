@@ -7,7 +7,8 @@ its matrix rows, the jobs it needs, and the labels it may get. The workflow stay
 source of those facts.
 
 A job is left out, and named on stderr, when the router cannot describe it before the run
-starts: a job with an `if:` other than `always()`, a matrix built from an output this script
+starts: a job whose `if:` reads anything but its needs and the run's status (`always()`,
+`!cancelled()`, `needs.X.result == 'success'`, `needs.X.outputs.Y`), a matrix built from an output this script
 was not given, a matrix value that is not a scalar, or a name or `runs-on:` it cannot read.
 Jobs left out keep their own `runs-on:`.
 
@@ -32,6 +33,7 @@ HOSTED = ["ubuntu-latest"]
 # `fromJSON('["self-hosted", "rust-4c-8gb"]')`: the labels a same-repo run gets; a fork PR gets
 # ubuntu-latest from the other branch of the expression and never asks the router.
 FROM_JSON = re.compile(r"""fromJSON\('(\[[^']*\])'\)""", re.IGNORECASE)
+OTHER_CONTEXT = re.compile(r"\b(github|inputs|vars|env|secrets|matrix|steps|runner|job|jobs|strategy)\s*[.\[]")
 OUTPUT = re.compile(r"^\$\{\{\s*fromJson\(needs\.([\w-]+)\.outputs\.([\w-]+)\)\s*\}\}$", re.IGNORECASE)
 MATRIX_NAME = re.compile(r"^(.+?) \(((?:\$\{\{ matrix\.\w+ \}\}(?:, )?)+)\)$")
 MATRIX_REF = re.compile(r"\$\{\{ matrix\.(\w+) \}\}")
@@ -96,8 +98,15 @@ def rows(matrix, outputs):
     return keys, combos
 
 
+def runs_with_its_needs(condition):
+    """Whether `if:` reads only the job's needs and status functions: then the job runs whenever the
+    run gets that far, and placing it costs nothing if a failed need skips it. A condition on the
+    event, branch or inputs may skip the job in a run that goes well, so its place would stay empty."""
+    return condition is None or not OTHER_CONTEXT.search(str(condition))
+
+
 def job_class(key, job, outputs, asking=None, only=None):
-    if job.get("if") not in (None, "always()", "${{ always() }}"):
+    if not runs_with_its_needs(job.get("if")):
         raise Skip(f"runs only if {job['if']}")
     default = labels(job.get("runs-on"))
     needs = job.get("needs", [])

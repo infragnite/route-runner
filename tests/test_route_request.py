@@ -124,6 +124,29 @@ class RouteRequestTest(unittest.TestCase):
         }
         self.assertEqual([c["key"] for c in run(jobs)], ["ci", "gate"])
 
+    def test_a_job_that_runs_when_its_needs_succeed_is_placed(self):
+        jobs = {
+            "bins": {"runs-on": SELF},
+            "plugin": {"runs-on": SELF},
+            "gradle": {
+                "runs-on": SELF,
+                "needs": ["bins", "plugin"],
+                "if": "${{ !cancelled() && needs.bins.result == 'success' && needs.plugin.outputs.gradle_plugin == 'success' }}",
+            },
+            "tools": {"runs-on": SELF, "needs": ["bins"], "if": "${{ !cancelled() && needs.bins.result == 'success' }}"},
+            "after": {"runs-on": SELF, "needs": ["bins"], "if": "success()"},
+        }
+        self.assertEqual([c["key"] for c in run(jobs)], ["bins", "plugin", "gradle", "tools", "after"])
+
+    def test_a_job_conditioned_on_the_event_or_inputs_is_left_out(self):
+        jobs = {
+            "a": {"runs-on": SELF, "if": "github.event_name == 'push'"},
+            "b": {"runs-on": SELF, "if": "${{ inputs.deploy && !cancelled() }}"},
+            "c": {"runs-on": SELF, "if": "${{ vars.ENABLED == 'true' }}"},
+            "d": {"runs-on": SELF, "if": "${{ github['ref'] == 'refs/heads/main' }}"},
+        }
+        self.assertEqual(run(jobs), [])
+
     def test_non_scalar_matrix_and_unreadable_labels_are_left_out(self):
         jobs = {
             "release": {"runs-on": "${{ matrix.target.os }}", "strategy": {"matrix": {"target": [{"os": "ubuntu-latest"}]}}},
