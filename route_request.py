@@ -7,7 +7,9 @@ its matrix rows, the jobs it needs, and the labels it may get. The workflow stay
 source of those facts.
 
 A job is left out, and named on stderr, when the router cannot describe it before the run
-starts: a job with an `if:` other than `always()`, a matrix built from an output this script
+starts: a job whose `if:` reads anything but its needs and the run's status (`always()`,
+`!cancelled()`, `needs.X.result == 'success'`, `needs.X.outputs.Y == 'success'`) or that holds
+only when the run fails, a strategy or matrix include/exclude that is an expression, a matrix built from an output this script
 was not given, a matrix value that is not a scalar, or a name or `runs-on:` it cannot read.
 Jobs left out keep their own `runs-on:`.
 
@@ -32,6 +34,15 @@ HOSTED = ["ubuntu-latest"]
 # `fromJSON('["self-hosted", "rust-4c-8gb"]')`: the labels a same-repo run gets; a fork PR gets
 # ubuntu-latest from the other branch of the expression and never asks the router.
 FROM_JSON = re.compile(r"""fromJSON\('(\[[^']*\])'\)""", re.IGNORECASE)
+OTHER_CONTEXT = re.compile(
+    r"(?<![\w.-])(github|inputs|vars|env|secrets|matrix|steps|runner|job|jobs|strategy)[.\[]", re.IGNORECASE
+)
+# A job gated on a failure or cancellation runs only when the run goes wrong.
+ON_FAILURE = re.compile(
+    r"(?<!!)\b(failure|cancelled)\(\)|!success\(\)|!=|'(failure|cancelled|skipped)'", re.IGNORECASE
+)
+# An output a job is gated on may be false in a run that goes well, unless it reports a success.
+NEED_OUTPUT = re.compile(r"needs\.[\w-]+\.outputs\.[\w-]+(?![\w-])(?!==['\"]success['\"])", re.IGNORECASE)
 OUTPUT = re.compile(r"^\$\{\{\s*fromJson\(needs\.([\w-]+)\.outputs\.([\w-]+)\)\s*\}\}$", re.IGNORECASE)
 MATRIX_NAME = re.compile(r"^(.+?) \(((?:\$\{\{ matrix\.\w+ \}\}(?:, )?)+)\)$")
 MATRIX_REF = re.compile(r"\$\{\{ matrix\.(\w+) \}\}")
@@ -77,6 +88,8 @@ def rows(matrix, outputs):
     """GitHub's matrix expansion: the cross product, less `exclude`, then `include`."""
     if isinstance(matrix, str):
         raise Skip(f"matrix {matrix!r} is an expression")
+    if not all(isinstance(matrix.get(k, []), list) for k in ("include", "exclude")):
+        raise Skip("a matrix include or exclude is an expression")
     base = [k for k in matrix if k not in ("include", "exclude")]
     lists = [values(matrix[k], outputs) for k in base]
     combos = [dict(zip(base, c)) for c in itertools.product(*lists)] if base else []
@@ -96,8 +109,18 @@ def rows(matrix, outputs):
     return keys, combos
 
 
+def runs_with_its_needs(condition):
+    """Whether `if:` reads only the job's needs and status functions: then the job runs whenever the
+    run gets that far, and placing it costs nothing if a failed need skips it. A condition on the
+    event, branch or inputs may skip the job in a run that goes well, so its place would stay empty."""
+    if condition is None:
+        return True
+    text = str(condition).replace(" ", "")
+    return not (OTHER_CONTEXT.search(text) or ON_FAILURE.search(text) or NEED_OUTPUT.search(text))
+
+
 def job_class(key, job, outputs, asking=None, only=None):
-    if job.get("if") not in (None, "always()", "${{ always() }}"):
+    if not runs_with_its_needs(job.get("if")):
         raise Skip(f"runs only if {job['if']}")
     default = labels(job.get("runs-on"))
     needs = job.get("needs", [])
@@ -107,8 +130,11 @@ def job_class(key, job, outputs, asking=None, only=None):
     needs = [n for n in needs if n != asking]
     if only is not None:
         needs = [n for n in needs if n in only]
-    matrix = job.get("strategy", {}).get("matrix")
-    name = job.get("name", key)
+    strategy = job.get("strategy", {})
+    if not isinstance(strategy, dict):
+        raise Skip(f"strategy {strategy!r} is an expression")
+    matrix = strategy.get("matrix")
+    name = str(job.get("name", key))
     out = {"key": key, "name": name, "default": default, "hosted": HOSTED, "needs": needs}
     if default != HOSTED:
         out["self_allowed"] = [default]

@@ -124,12 +124,60 @@ class RouteRequestTest(unittest.TestCase):
         }
         self.assertEqual([c["key"] for c in run(jobs)], ["ci", "gate"])
 
+    def test_a_job_that_runs_when_its_needs_succeed_is_placed(self):
+        jobs = {
+            "bins": {"runs-on": SELF},
+            "plugin": {"runs-on": SELF},
+            "gradle": {
+                "runs-on": SELF,
+                "needs": ["bins", "plugin"],
+                "if": "${{ !cancelled() && needs.bins.result == 'success' && needs.plugin.outputs.gradle_plugin == 'success' }}",
+            },
+            "tools": {"runs-on": SELF, "needs": ["bins"], "if": "${{ !cancelled() && needs.bins.result == 'success' }}"},
+            "after": {"runs-on": SELF, "needs": ["bins"], "if": "success()"},
+            "job": {"runs-on": SELF},
+            "uses-job": {"runs-on": SELF, "needs": ["job"], "if": "${{ needs.job.result == 'success' }}"},
+        }
+        self.assertEqual([c["key"] for c in run(jobs)], ["bins", "plugin", "gradle", "tools", "after", "job", "uses-job"])
+
+    def test_a_job_that_runs_only_when_the_run_fails_is_left_out(self):
+        jobs = {
+            "ci": {"runs-on": SELF},
+            "alert": {"runs-on": SELF, "needs": ["ci"], "if": "failure()"},
+            "report": {"runs-on": SELF, "needs": ["ci"], "if": "${{ contains(needs.*.result, 'failure') }}"},
+            "undo": {"runs-on": SELF, "needs": ["ci"], "if": "${{ cancelled() }}"},
+            "fix": {"runs-on": SELF, "needs": ["ci"], "if": "${{ needs.ci.result != 'success' }}"},
+            "not-ok": {"runs-on": SELF, "needs": ["ci"], "if": "${{ !success() }}"},
+            "shout": {"runs-on": SELF, "needs": ["ci"], "if": "${{ Failure() }}"},
+        }
+        self.assertEqual([c["key"] for c in run(jobs)], ["ci"])
+
+    def test_a_job_conditioned_on_the_event_or_inputs_is_left_out(self):
+        jobs = {
+            "a": {"runs-on": SELF, "if": "github.event_name == 'push'"},
+            "b": {"runs-on": SELF, "if": "${{ inputs.deploy && !cancelled() }}"},
+            "c": {"runs-on": SELF, "if": "${{ vars.ENABLED == 'true' }}"},
+            "d": {"runs-on": SELF, "if": "${{ github['ref'] == 'refs/heads/main' }}"},
+            "e": {"runs-on": SELF, "if": "${{ GITHUB.event_name == 'push' }}"},
+            "f": {"runs-on": SELF, "needs": ["a"], "if": "${{ !cancelled() && needs.a.outputs.changed == 'true' }}"},
+            "g": {"runs-on": SELF, "needs": ["a"], "if": "${{ needs.a.outputs.changed }}"},
+        }
+        self.assertEqual(run(jobs), [])
+
     def test_non_scalar_matrix_and_unreadable_labels_are_left_out(self):
         jobs = {
             "release": {"runs-on": "${{ matrix.target.os }}", "strategy": {"matrix": {"target": [{"os": "ubuntu-latest"}]}}},
             "odd": {"runs-on": "${{ inputs.runner }}"},
         }
         self.assertEqual(run(jobs), [])
+
+    def test_a_strategy_or_include_from_an_expression_is_left_out(self):
+        jobs = {
+            "s": {"runs-on": SELF, "strategy": "${{ fromJSON(needs.x.outputs.s) }}"},
+            "i": {"runs-on": SELF, "strategy": {"matrix": {"v": ["1"], "include": "${{ fromJSON(needs.x.outputs.i) }}"}}},
+            "n": {"runs-on": SELF, "name": 2026},
+        }
+        self.assertEqual([c["key"] for c in run(jobs)], ["n"])
 
     def test_matrix_name_with_other_text_is_left_out(self):
         job = {"name": "conf ${{ matrix.v }}", "runs-on": SELF, "strategy": {"matrix": {"v": ["1"]}}}
