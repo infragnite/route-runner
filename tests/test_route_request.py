@@ -135,8 +135,19 @@ class RouteRequestTest(unittest.TestCase):
             },
             "tools": {"runs-on": SELF, "needs": ["bins"], "if": "${{ !cancelled() && needs.bins.result == 'success' }}"},
             "after": {"runs-on": SELF, "needs": ["bins"], "if": "success()"},
+            "job": {"runs-on": SELF},
+            "uses-job": {"runs-on": SELF, "needs": ["job"], "if": "${{ needs.job.result == 'success' }}"},
         }
-        self.assertEqual([c["key"] for c in run(jobs)], ["bins", "plugin", "gradle", "tools", "after"])
+        self.assertEqual([c["key"] for c in run(jobs)], ["bins", "plugin", "gradle", "tools", "after", "job", "uses-job"])
+
+    def test_a_job_that_runs_only_when_the_run_fails_is_left_out(self):
+        jobs = {
+            "ci": {"runs-on": SELF},
+            "alert": {"runs-on": SELF, "needs": ["ci"], "if": "failure()"},
+            "report": {"runs-on": SELF, "needs": ["ci"], "if": "${{ contains(needs.*.result, 'failure') }}"},
+            "undo": {"runs-on": SELF, "needs": ["ci"], "if": "${{ cancelled() }}"},
+        }
+        self.assertEqual([c["key"] for c in run(jobs)], ["ci"])
 
     def test_a_job_conditioned_on_the_event_or_inputs_is_left_out(self):
         jobs = {
