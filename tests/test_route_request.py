@@ -146,6 +146,9 @@ class RouteRequestTest(unittest.TestCase):
             "alert": {"runs-on": SELF, "needs": ["ci"], "if": "failure()"},
             "report": {"runs-on": SELF, "needs": ["ci"], "if": "${{ contains(needs.*.result, 'failure') }}"},
             "undo": {"runs-on": SELF, "needs": ["ci"], "if": "${{ cancelled() }}"},
+            "fix": {"runs-on": SELF, "needs": ["ci"], "if": "${{ needs.ci.result != 'success' }}"},
+            "not-ok": {"runs-on": SELF, "needs": ["ci"], "if": "${{ !success() }}"},
+            "shout": {"runs-on": SELF, "needs": ["ci"], "if": "${{ Failure() }}"},
         }
         self.assertEqual([c["key"] for c in run(jobs)], ["ci"])
 
@@ -155,6 +158,9 @@ class RouteRequestTest(unittest.TestCase):
             "b": {"runs-on": SELF, "if": "${{ inputs.deploy && !cancelled() }}"},
             "c": {"runs-on": SELF, "if": "${{ vars.ENABLED == 'true' }}"},
             "d": {"runs-on": SELF, "if": "${{ github['ref'] == 'refs/heads/main' }}"},
+            "e": {"runs-on": SELF, "if": "${{ GITHUB.event_name == 'push' }}"},
+            "f": {"runs-on": SELF, "needs": ["a"], "if": "${{ !cancelled() && needs.a.outputs.changed == 'true' }}"},
+            "g": {"runs-on": SELF, "needs": ["a"], "if": "${{ needs.a.outputs.changed }}"},
         }
         self.assertEqual(run(jobs), [])
 
@@ -164,6 +170,14 @@ class RouteRequestTest(unittest.TestCase):
             "odd": {"runs-on": "${{ inputs.runner }}"},
         }
         self.assertEqual(run(jobs), [])
+
+    def test_a_strategy_or_include_from_an_expression_is_left_out(self):
+        jobs = {
+            "s": {"runs-on": SELF, "strategy": "${{ fromJSON(needs.x.outputs.s) }}"},
+            "i": {"runs-on": SELF, "strategy": {"matrix": {"v": ["1"], "include": "${{ fromJSON(needs.x.outputs.i) }}"}}},
+            "n": {"runs-on": SELF, "name": 2026},
+        }
+        self.assertEqual([c["key"] for c in run(jobs)], ["n"])
 
     def test_matrix_name_with_other_text_is_left_out(self):
         job = {"name": "conf ${{ matrix.v }}", "runs-on": SELF, "strategy": {"matrix": {"v": ["1"]}}}
